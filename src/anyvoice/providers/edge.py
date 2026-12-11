@@ -35,7 +35,7 @@ class EdgeTTSSession(TTSSession):
         self._rate = rate
         self._volume = volume
         self._pitch = pitch
-        self._sample_rate = sample_rate
+        self.sample_rate = sample_rate
 
     async def synthesize(self, text: str) -> AsyncIterator[bytes]:
         """Synthesize text to PCM audio using Edge TTS.
@@ -77,7 +77,7 @@ class EdgeTTSSession(TTSSession):
                 bytes(mp3_data),
                 output_format=miniaudio.SampleFormat.SIGNED16,
                 nchannels=1,
-                sample_rate=self._sample_rate,
+                sample_rate=self.sample_rate,
             )
             yield decoded.samples.tobytes()
 

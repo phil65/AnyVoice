@@ -40,7 +40,8 @@ class TTSStream:
 
     Args:
         session: TTS session for synthesis.
-        sink: Audio sink for output. Defaults to SoundDeviceSink.
+        sink: Audio sink for output. Defaults to a SoundDeviceSink at the session's
+            sample rate.
         mode: Synchronization mode. Defaults to "sync_run".
         min_text_length: Minimum characters before synthesizing. Defaults to 20.
         sentence_terminators: Characters that end sentences.
@@ -84,7 +85,7 @@ class TTSStream:
         """Enter the stream context, prepare session and sink."""
         # Initialize sink (default to SoundDeviceSink if not provided)
         if self._sink is None:
-            self._sink = SoundDeviceSink()
+            self._sink = SoundDeviceSink(sample_rate=self._session.sample_rate)
 
         async with contextlib.AsyncExitStack() as stack:
             await stack.enter_async_context(self._session)

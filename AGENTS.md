@@ -13,7 +13,8 @@ All code lives in `src/anyvoice/`:
 
 - `base.py`: the three ABCs.
   - `TTSProvider`: holds credentials/config; `session(**config) -> TTSSession` is a factory.
-  - `TTSSession`: `synthesize(text) -> AsyncIterator[bytes]` (PCM chunks); async context manager.
+  - `TTSSession`: `synthesize(text) -> AsyncIterator[bytes]` (PCM chunks); async context manager;
+    `sample_rate` (Hz of that PCM, 24000 unless the session says otherwise; Edge: configurable).
   - `AudioSink`: `async write(chunk)`; async context manager (open/flush/close).
 - `providers/openai.py`: `OpenAITTSProvider` / `OpenAITTSSession` (streams `response_format="pcm"`
   at 24 kHz via `AsyncOpenAI`). Inside `async with provider` sessions share the provider's client
@@ -21,12 +22,14 @@ All code lives in `src/anyvoice/`:
   it on its exit.
 - `providers/edge.py`: `EdgeTTSProvider` / `EdgeTTSSession` (collects MP3 from `edge_tts`, decodes
   with `miniaudio` to PCM in a thread, yields one chunk per sentence).
-- `sinks.py`: `SoundDeviceSink` (speaker playback via `sounddevice.RawOutputStream`), `FileSink`
+- `sinks.py`: `SoundDeviceSink` (speaker playback via `sounddevice.RawOutputStream`; writes whole
+  frames only, carrying a partial frame over to the next chunk), `FileSink`
   (buffers, writes a WAV on exit), `CallbackSink` (sync or async callback).
 - `stream.py`: `TTSStream` orchestrator and the `TTSMode` literal. `feed()` appends to a buffer;
   once a sentence terminator appears past `min_text_length`, the text up to the last terminator is
   either synthesized inline (`sync_sentence`) or queued for a background worker task. Session and
-  sink are entered through an `AsyncExitStack`. On a clean exit `__aexit__` flushes the remaining
+  sink are entered through an `AsyncExitStack`; the default sink is a `SoundDeviceSink` at the
+  session's `sample_rate`. On a clean exit `__aexit__` flushes the remaining
   buffer; the sync modes wait for the worker and close, the async modes hand the rest to a
   background task that drains the queue and then closes (`wait_closed()`; kept referenced in
   `_background_tasks`). An exception/cancellation inside the context cancels the worker and drops

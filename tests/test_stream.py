@@ -1,6 +1,6 @@
 """Tests for TTSStream and audio sinks (no network or audio device needed)."""
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, ClassVar
 import wave
 
 import pytest
@@ -328,3 +328,80 @@ async def test_openai_provider_client_shared_and_closed(
         assert len(fake_openai.instances) == 1
         assert not fake_openai.instances[0].closed  # sessions don't close the shared one
     assert fake_openai.instances[0].closed
+
+
+class _FakeRawOutputStream:
+    """Stands in for sounddevice.RawOutputStream (int16): rejects partial frames like it."""
+
+    instances: ClassVar[list[_FakeRawOutputStream]] = []
+
+    def __init__(self, *, samplerate: int, channels: int, dtype: str) -> None:
+        self.samplerate = samplerate
+        self.channels = channels
+        self.data = bytearray()
+        _FakeRawOutputStream.instances.append(self)
+
+    def start(self) -> None:
+        pass
+
+    def stop(self) -> None:
+        pass
+
+    def close(self) -> None:
+        pass
+
+    def write(self, data: bytes) -> bool:
+        if len(data) % (2 * self.channels):
+            msg = "len(data) not divisible by samplesize"
+            raise ValueError(msg)
+        self.data.extend(data)
+        return False
+
+
+@pytest.fixture
+def fake_sounddevice(monkeypatch: pytest.MonkeyPatch) -> type[_FakeRawOutputStream]:
+    import sys
+    import types
+
+    module = types.ModuleType("sounddevice")
+    module.RawOutputStream = _FakeRawOutputStream  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "sounddevice", module)
+    _FakeRawOutputStream.instances = []
+    return _FakeRawOutputStream
+
+
+async def test_default_sink_plays_at_the_session_sample_rate(
+    fake_sounddevice: type[_FakeRawOutputStream],
+) -> None:
+    """The default sink plays at the rate of the session's audio.
+
+    Failed before the fix: it always opened at 24 kHz, so audio of a session with
+    another rate (Edge `sample_rate=16000`) played at the wrong speed.
+    """
+    from anyvoice import EdgeTTSProvider
+
+    session = EdgeTTSProvider().session(sample_rate=16000)
+    assert session.sample_rate == 16000  # noqa: PLR2004
+    async with TTSStream(session):
+        pass
+    assert fake_sounddevice.instances[0].samplerate == 16000  # noqa: PLR2004
+    assert FakeSession().sample_rate == 24000  # noqa: PLR2004
+
+
+@pytest.mark.parametrize("channels", [1, 2])
+async def test_sound_device_sink_writes_whole_frames(
+    fake_sounddevice: type[_FakeRawOutputStream], channels: int
+) -> None:
+    """Chunks need not end on a frame boundary (e.g. OpenAI with an odd chunk_size).
+
+    Failed before the fix: sounddevice raised ValueError for a partial frame.
+    """
+    from anyvoice import SoundDeviceSink
+
+    async with SoundDeviceSink(channels=channels) as sink:
+        for chunk in (b"\x01\x02\x03", b"\x04\x05", b"\x06\x07\x08\x09"):
+            await sink.write(chunk)
+    written = bytes(fake_sounddevice.instances[0].data)
+    frame = 2 * channels
+    expected = b"\x01\x02\x03\x04\x05\x06\x07\x08\x09"
+    assert written == expected[: len(expected) // frame * frame]

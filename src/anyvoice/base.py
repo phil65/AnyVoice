@@ -55,6 +55,9 @@ class TTSSession(ABC):
             await sink.write(chunk)
     """
 
+    sample_rate: int = 24000
+    """Sample rate (Hz) of the PCM audio `synthesize()` yields."""
+
     async def __aenter__(self) -> Self:
         """Enter the session context."""
         return self

@@ -31,6 +31,8 @@ class SoundDeviceSink(AudioSink):
         self._sample_rate = sample_rate
         self._channels = channels
         self._stream: Any = None
+        # Bytes of an incomplete frame, completed by the next chunk
+        self._partial = b""
 
     async def __aenter__(self) -> Self:
         """Start the audio output stream."""
@@ -42,6 +44,7 @@ class SoundDeviceSink(AudioSink):
             dtype="int16",
         )
         self._stream.start()
+        self._partial = b""
         return self
 
     async def __aexit__(
@@ -61,12 +64,18 @@ class SoundDeviceSink(AudioSink):
         """Write audio chunk to the output stream.
 
         Args:
-            chunk: PCM audio data to play.
+            chunk: PCM audio data to play (need not end on a frame boundary).
         """
         if self._stream is not None and chunk:
-            # Run blocking write in executor to not block async loop
-            loop = asyncio.get_running_loop()
-            await loop.run_in_executor(None, self._stream.write, chunk)
+            # sounddevice only takes whole frames; a chunk may end inside one
+            data = self._partial + chunk
+            frame_size = 2 * self._channels
+            whole = len(data) - len(data) % frame_size
+            self._partial = data[whole:]
+            if whole:
+                # Run blocking write in executor to not block async loop
+                loop = asyncio.get_running_loop()
+                await loop.run_in_executor(None, self._stream.write, data[:whole])
 
 
 class FileSink(AudioSink):
