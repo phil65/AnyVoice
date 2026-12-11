@@ -169,12 +169,15 @@ class TTSStream:
                         self._schedule_synthesis(sentence)
 
     async def cancel(self) -> None:
-        """Cancel all pending synthesis and playback."""
+        """Cancel all pending synthesis and playback.
+
+        Can be called from another task, also while the context exit waits for the
+        audio: that wait then ends without an error.
+        """
         # Cancel synthesis worker
-        if self._synthesis_task and not self._synthesis_task.done():
-            self._synthesis_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await self._synthesis_task
+        if (task := self._synthesis_task) and not task.done():
+            task.cancel()
+            await _await_worker(task)
             self._synthesis_task = None
 
         self._drop_queue()
@@ -278,9 +281,23 @@ class TTSStream:
 
     async def _wait_for_completion(self) -> None:
         """Wait for all pending synthesis and playback to complete."""
-        if self._synthesis_task and not self._synthesis_task.done():
-            # Signal shutdown and wait
+        if (task := self._synthesis_task) and not task.done():
+            # Signal shutdown and wait (cancel() may stop the worker meanwhile)
             await self._sentence_queue.put(None)
-            await self._synthesis_task
+            await _await_worker(task)
         self._synthesis_task = None
         self._raise_worker_error()
+
+
+async def _await_worker(task: asyncio.Task[None]) -> None:
+    """Wait for the synthesis worker to end; its cancellation by `cancel()` is no error.
+
+    A CancelledError is only propagated if the waiting task itself is being
+    cancelled, not merely because the worker was.
+    """
+    try:
+        await task
+    except asyncio.CancelledError:
+        current = asyncio.current_task()
+        if not task.cancelled() or (current is not None and current.cancelling()):
+            raise

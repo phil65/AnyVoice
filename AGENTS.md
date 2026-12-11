@@ -33,7 +33,9 @@ All code lives in `src/anyvoice/`:
   buffer; the sync modes wait for the worker and close, the async modes hand the rest to a
   background task that drains the queue and then closes (`wait_closed()`; kept referenced in
   `_background_tasks`). An exception/cancellation inside the context cancels the worker and drops
-  the queue. A worker failure stops the worker; the error is raised from the next `feed()` or the
+  the queue. `cancel()` may come from another task, also while the exit waits: the
+  waiter then ends normally (`_await_worker` only re-raises CancelledError if the waiting task
+  itself is cancelled), and `cancel()` itself never swallows its caller's cancellation. A worker failure stops the worker; the error is raised from the next `feed()` or the
   exit.
 - `log.py`: `get_logger(name)` returns `anyvoice.<name>` loggers.
 - `__init__.py`: re-exports the public API (`__all__`), `__version__` from package metadata.

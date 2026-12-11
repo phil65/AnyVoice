@@ -405,3 +405,78 @@ async def test_sound_device_sink_writes_whole_frames(
     frame = 2 * channels
     expected = b"\x01\x02\x03\x04\x05\x06\x07\x08\x09"
     assert written == expected[: len(expected) // frame * frame]
+
+
+class StubbornSession(TTSSession):
+    """Takes long per sentence; optionally also a while to stop when cancelled."""
+
+    def __init__(self, *, stop_delay: float = 0.0) -> None:
+        self.stop_delay = stop_delay
+
+    async def synthesize(self, text: str) -> AsyncIterator[bytes]:
+        import asyncio
+
+        try:
+            await asyncio.sleep(10)
+        except asyncio.CancelledError:
+            await asyncio.sleep(self.stop_delay)
+            raise
+        yield text.encode()
+
+
+async def test_cancel_while_the_exit_waits_does_not_cancel_the_waiter() -> None:
+    """cancel() from another task while `sync_run` waits at the exit (barge-in).
+
+    Failed before the fix: the context exit raised CancelledError in a task that
+    was not cancelled.
+    """
+    import asyncio
+
+    tts = TTSStream(StubbornSession(), sink=CallbackSink(lambda _: None))
+
+    async def barge_in() -> None:
+        await asyncio.sleep(0.05)
+        await tts.cancel()
+
+    stopper = asyncio.create_task(barge_in())
+    async with tts:
+        await tts.feed("A long enough first sentence here. ")
+    await stopper
+
+
+async def test_cancel_after_async_exit_lets_wait_closed_return() -> None:
+    """Failed before the fix: wait_closed() raised CancelledError after cancel()."""
+    import asyncio
+
+    async with TTSStream(
+        StubbornSession(), sink=CallbackSink(lambda _: None), mode="async_queue"
+    ) as tts:
+        await tts.feed("A long enough first sentence here. ")
+    await asyncio.sleep(0.05)
+    await tts.cancel()
+    await asyncio.wait_for(tts.wait_closed(), 1)
+
+
+async def test_cancel_does_not_swallow_the_callers_cancellation() -> None:
+    """cancel() lets its caller be cancelled while it waits for the worker to stop.
+
+    Failed before the fix: it suppressed every CancelledError there, its caller's
+    own cancellation included.
+    """
+    import asyncio
+
+    async with TTSStream(StubbornSession(stop_delay=0.2), sink=CallbackSink(lambda _: None)) as tts:
+        await tts.feed("A long enough first sentence here. ")
+        await asyncio.sleep(0.05)
+        continued: list[bool] = []
+
+        async def cancel_tts() -> None:
+            await tts.cancel()
+            continued.append(True)
+
+        task = asyncio.create_task(cancel_tts())
+        await asyncio.sleep(0.05)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert not continued
